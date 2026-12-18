@@ -15,12 +15,13 @@ def render_admin(user_id):
     with tabs_admin[0]:
         st.subheader("All Registered Users")
         with get_db() as (conn, cursor):
-            cursor.execute("SELECT id, surname, other_names, username, email, role FROM users ORDER BY id DESC")
+            cursor.execute("SELECT id, surname, other_names, username, email, role, account_type FROM users ORDER BY id DESC")
             all_users = cursor.fetchall()
         if all_users:
             import pandas as pd
             df_u = pd.DataFrame(
-                [(u["id"], f"{u['surname']} {u['other_names']}", u["username"], u["email"], u["role"]) for u in all_users],
+                [(u["id"], f"{u['surname']} {u['other_names']}".strip(), u["username"],
+                  "(staff login — no email)" if u["account_type"] == "staff" else u["email"], u["role"]) for u in all_users],
                 columns=["ID", "Name", "Username", "Email", "Role"]
             )
             st.dataframe(df_u, use_container_width=True, hide_index=True)

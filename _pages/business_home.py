@@ -11,12 +11,84 @@ from business import (
     TREATMENT_SETTING_HELP_PHARMACY, TREATMENT_SETTING_HELP_OTHER,
 )
 from inventory import get_inventory_summary
+from sales import get_today_sales_summary
 from customers import get_credit_summary
 from daily_report import get_cash_basis_report, business_today
 from treatments import get_treatment_dashboard_summary
+from page_access import require_page, can, is_staff_user, technical_details, friendly_denials, HOME as _HOME_PAGE
 
 
+def _n(v):
+    return f"\u20A6{v:,.2f}"
+
+
+def _render_staff_home(user_id):
+    """Phase 5D: the staff member's business home. A business's staff only ever see their own business,
+    and each figure appears only if their permissions allow it (the service layer enforces the same rules).
+    Owners never come through here."""
+    render_page_header()
+    ctx = require_page(user_id, _HOME_PAGE)
+    if ctx is None:
+        return
+    biz = get_business(ctx.business_id, ctx.owner_user_id)
+    st.markdown(f"### \U0001F3EA {biz['business_name'] if biz else 'Your business'}")
+    shown = False
+    if can("view_sales_totals"):
+        try:
+            t = get_today_sales_summary(ctx.business_id, ctx.owner_user_id)
+            st.markdown("**Today**")
+            a, b = st.columns(2)
+            a.metric("Sales made", _n(t["sales_today"]))
+            b.metric("Money received", _n(t["payments_today"]))
+            shown = True
+        except Exception as _e:
+            st.error("Could not load today's sales.")
+            technical_details(_e)
+    if can("view_inventory"):
+        try:
+            summary = get_inventory_summary(ctx.business_id, ctx.owner_user_id)
+            st.markdown("**Stock**")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Products", summary["total_products"])
+            c2.metric("Low stock", summary["low_stock"])
+            c3.metric("Out of stock", summary["out_of_stock"])
+            if can("view_cost_prices") and summary["inventory_value"] is not None:
+                st.caption(f"Estimated inventory cost: {_n(summary['inventory_value'])}")
+            shown = True
+        except Exception as _e:
+            st.error("Could not load stock figures.")
+            technical_details(_e)
+    if can("view_customer_debts"):
+        try:
+            credit = get_credit_summary(ctx.business_id, ctx.owner_user_id)
+            st.markdown("**Customer debts**")
+            d1, d2 = st.columns(2)
+            d1.metric("Total owed", _n(credit["total_outstanding"]))
+            d2.metric("Customers owing", credit["customers_owing"])
+            shown = True
+        except Exception as _e:
+            st.error("Could not load customer debts.")
+            technical_details(_e)
+    if can("view_treatments"):
+        try:
+            tsum = get_treatment_dashboard_summary(ctx.business_id, ctx.owner_user_id)
+            st.markdown("**Treatments**")
+            e1, e2 = st.columns(2)
+            e1.metric("In progress", tsum["in_progress"])
+            e2.metric("Scheduled", tsum["scheduled"])
+            shown = True
+        except Exception as _e:
+            st.error("Could not load treatment figures.")
+            technical_details(_e)
+    if not shown:
+        st.info("Nothing to show here yet. Use the menu to open the pages you have access to.")
+
+
+@friendly_denials
 def render_business_home(user_id):
+    if is_staff_user(user_id):
+        _render_staff_home(user_id)
+        return
     render_page_header()
     st.markdown("### \U0001F3EA Business Mode")
 

@@ -36,7 +36,29 @@ def _install_streamlit_stub(uri):
 
     st.cache_resource = cache_resource
     st.secrets = {"SUPABASE_DB_URL": uri}
-    st.session_state = {}
+    class _State(dict):             # like streamlit's session_state: attribute AND item access
+        def __getattr__(self, k):
+            try:
+                return self[k]
+            except KeyError:
+                raise AttributeError(k)
+
+        def __setattr__(self, k, v):
+            self[k] = v
+
+        def __delattr__(self, k):
+            try:
+                del self[k]
+            except KeyError:
+                raise AttributeError(k)
+
+    st.session_state = _State()
+    st.messages = []                # st.warning / st.error text, so tests can see what a user would be told
+    for _name in ("warning", "error", "info", "success"):
+        setattr(st, _name, lambda msg="", *a, _n=_name, **k: st.messages.append((_n, str(msg))))
+    import contextlib
+    st.expander = lambda *a, **k: contextlib.nullcontext()
+    st.code = lambda body="", *a, **k: st.messages.append(("code", str(body)))
     sys.modules["streamlit"] = st
 
 
@@ -46,6 +68,9 @@ def _start():
     d = tempfile.mkdtemp(prefix="br_pg_")
     _server = pgserver.get_server(d)
     _server.psql("ALTER DATABASE postgres SET timezone TO 'UTC';")
+    # Phase 5D Batch 6: in the TEST database a fault in the activity-history triggers must fail loudly
+    # (in production it only logs a warning, so a logging fault can never stop a sale).
+    _server.psql("ALTER DATABASE postgres SET app.audit_strict TO 'on';")
     _install_streamlit_stub(_server.get_uri())
 
 

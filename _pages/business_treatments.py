@@ -3,6 +3,7 @@ import streamlit as st
 from datetime import date
 
 from styles import render_page_header
+from page_access import require_page, can, acting_user_id, technical_details, friendly_denials, TREATMENTS
 from inventory import get_products
 from treatments import (
     create_treatment, get_treatments, get_treatment, get_treatment_items,
@@ -22,14 +23,15 @@ _BILLING_STATUS_LABELS = {"paid": "Paid", "partial": "Partially Paid", "unpaid":
 # component — using toggle buttons + plain containers instead.
 
 
+@friendly_denials
 def render_business_treatments(user_id):
     render_page_header()
     st.markdown("### \U0001F48A Treatment Management")
 
-    business_id = st.session_state.get("active_business_id")
-    if not business_id:
-        st.info("Select or create a business first, from Business Home.")
+    ctx = require_page(user_id, TREATMENTS)
+    if ctx is None:
         return
+    business_id, user_id = ctx.business_id, ctx.owner_user_id
 
     # Phase 5B-1: page-level access check (the backend functions enforce the
     # same setting, so this is not the only barrier).
@@ -51,8 +53,7 @@ def render_business_treatments(user_id):
         summary = get_treatment_dashboard_summary(business_id, user_id)
     except Exception as _e:
         st.error("Could not load treatment data.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     c1, c2, c3, c4 = st.columns(4)
@@ -62,10 +63,10 @@ def render_business_treatments(user_id):
     c4.metric("Scheduled", summary["scheduled"])
     st.divider()
 
-    if st.button("\u2795 Add New Treatment", key="show_add_treatment_btn", use_container_width=True):
+    if can("record_treatments") and st.button("\u2795 Add New Treatment", key="show_add_treatment_btn", use_container_width=True):
         st.session_state["_show_add_treatment"] = not st.session_state.get("_show_add_treatment", False)
 
-    if st.session_state.get("_show_add_treatment", False):
+    if can("record_treatments") and st.session_state.get("_show_add_treatment", False):
         _render_add_treatment_form(business_id, user_id)
 
     st.divider()
@@ -83,8 +84,7 @@ def render_business_treatments(user_id):
         treatments = get_treatments(business_id, user_id, status_filter)
     except Exception as _e:
         st.error("Could not load treatments.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     if not treatments:
@@ -112,6 +112,9 @@ def render_business_treatments(user_id):
 
 
 def _render_add_treatment_form(business_id, user_id):
+    if not can("view_inventory"):
+        st.info("To add a treatment you also need permission to view inventory. Please ask the owner.")
+        return
     try:
         products = get_products(business_id, user_id)
     except Exception as _e:
@@ -255,7 +258,7 @@ def _render_add_treatment_form(business_id, user_id):
                 st.error("Add at least one product before creating the treatment.")
             else:
                 treatment_id, msg = create_treatment(
-                    business_id, user_id, user_id, patient_identifier, tx_phone,
+                    business_id, user_id, acting_user_id(user_id), patient_identifier, tx_phone,
                     tx_diagnosis, start_date,
                     int(tx_duration) if tx_duration else None, tx_notes, draft,
                     tx_service_charge or 0,
@@ -281,8 +284,7 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
         treatment = get_treatment(treatment_id, business_id, user_id)
     except Exception as _e:
         st.error("Could not load this treatment.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
     if treatment is None:
         st.session_state["_treatment_detail_id"] = None
@@ -311,7 +313,7 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
 
     # Status changes — always an explicit action, never date-driven.
     status = treatment["status"]
-    if status in ("planned", "in_progress"):
+    if status in ("planned", "in_progress") and can("record_treatments"):
         sc1, sc2 = st.columns(2)
         with sc1:
             if status == "planned" and st.button("Start Treatment", key="start_tx_btn", use_container_width=True):
@@ -356,13 +358,13 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
                 f"\u26A0\uFE0F {billing['lines_missing_price']} dispensing record(s) predate billing "
                 f"and aren't included above \u2014 this bill may understate what's actually owed."
             )
-        if billing["lines_missing_cost"] > 0:
+        if (billing["lines_missing_cost"] or 0) > 0:
             st.caption(
                 f"\u26A0\uFE0F {billing['lines_missing_cost']} medicine(s) dispensed have no recorded cost, "
                 f"so profit on this treatment can't be fully calculated."
             )
 
-        if billing["outstanding"] > 0:
+        if billing["outstanding"] > 0 and can("receive_treatment_payments"):
             if st.button("Record a payment", key="toggle_tx_pay", use_container_width=True):
                 st.session_state["_show_tx_pay"] = not st.session_state.get("_show_tx_pay", False)
             if st.session_state.get("_show_tx_pay", False):
@@ -380,7 +382,7 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
                         st.session_state["_tx_paying"] = True
                         try:
                             ok, msg = record_treatment_payment(
-                                treatment_id, business_id, user_id, user_id,
+                                treatment_id, business_id, user_id, acting_user_id(user_id),
                                 pay_amount, pay_method, pay_note,
                                 idempotency_key=get_key(f"tx_pay_{treatment_id}"),
                             )
@@ -420,8 +422,7 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
         items = get_treatment_items(treatment_id, business_id, user_id)
     except Exception as _e:
         st.error("Could not load treatment items.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     for it in items:
@@ -441,13 +442,13 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
 
             dcol1, dcol2 = st.columns(2)
             with dcol1:
-                if st.button("Record Dispensing", key=f"toggle_dispense_{it['id']}", use_container_width=True):
+                if can("dispense_treatments") and st.button("Record Dispensing", key=f"toggle_dispense_{it['id']}", use_container_width=True):
                     st.session_state[f"_show_dispense_{it['id']}"] = not st.session_state.get(f"_show_dispense_{it['id']}", False)
             with dcol2:
                 if st.button("Dispensing History", key=f"toggle_disp_hist_{it['id']}", use_container_width=True):
                     st.session_state[f"_show_disp_hist_{it['id']}"] = not st.session_state.get(f"_show_disp_hist_{it['id']}", False)
 
-            if st.session_state.get(f"_show_dispense_{it['id']}", False):
+            if can("dispense_treatments") and st.session_state.get(f"_show_dispense_{it['id']}", False):
                 with st.container(border=True):
                     st.caption(f"Available stock: {it['product_current_stock']:g} {it['product_unit']}")
                     dispense_qty = st.number_input(
@@ -465,7 +466,7 @@ def _render_treatment_detail(treatment_id, business_id, user_id):
                         st.session_state[proc_key] = True
                         try:
                             ok, msg = record_dispensing(
-                                it["id"], business_id, user_id, user_id,
+                                it["id"], business_id, user_id, acting_user_id(user_id),
                                 dispense_qty, dispense_note,
                                 idempotency_key=get_key(f"dispense_{it['id']}"),
                             )

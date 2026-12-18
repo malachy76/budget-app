@@ -8,6 +8,7 @@
 import streamlit as st
 
 from styles import render_page_header
+from page_access import require_page, can, acting_user_id, technical_details, friendly_denials, RETURNS
 from returns import (get_sale_for_return, get_recent_sales, get_returns, get_return, preview_return,
                      create_sale_return, CONDITIONS, CONDITION_LABELS, ReturnError)
 from sales import PAYMENT_METHODS
@@ -44,13 +45,19 @@ def _render_return_record(business_id, user_id, return_id):
         st.caption(f"Reason: {r['reason']}" + (f" \u2014 {r['note']}" if r["note"] else ""))
 
 
+@friendly_denials
 def render_business_returns(user_id):
     render_page_header()
     st.markdown("### \u21A9\uFE0F Sales Returns")
 
-    business_id = st.session_state.get("active_business_id")
-    if not business_id:
-        st.info("Select or create a business first, from Business Home.")
+    ctx = require_page(user_id, RETURNS)
+    if ctx is None:
+        return
+    business_id, user_id = ctx.business_id, ctx.owner_user_id
+
+    if not can("process_returns"):
+        st.info("You can look at returns that have already been recorded, but you cannot process a return.")
+        _recent_returns(business_id, user_id)
         return
 
     flash = st.session_state.pop("_ret_flash", None)
@@ -199,7 +206,7 @@ def render_business_returns(user_id):
             st.error("Please give a reason for the return.")
             return
         rid, msg = create_sale_return(
-            business_id, user_id, user_id, sale["id"], lines, reason, method, note,
+            business_id, user_id, acting_user_id(user_id), sale["id"], lines, reason, method, note,
             idempotency_key=get_key(f"return_{sale['id']}"),
         )
         if rid:

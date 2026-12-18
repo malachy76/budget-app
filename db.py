@@ -5,6 +5,8 @@ import psycopg2.pool
 import psycopg2.extras
 from contextlib import contextmanager
 
+import guard
+
 
 # ── Pool factory ──────────────────────────────────────────────────────────────
 
@@ -147,6 +149,13 @@ def get_db():
 
     cursor = conn.cursor()
     try:
+        # Phase 5D Batch 6: when a STAFF member is acting (bound by app.py / the page gate), tell the
+        # database who, for THIS transaction only (set_config(..., true) is transaction-local and is
+        # discarded at commit or rollback). The activity-history triggers use it to attribute actions
+        # whose rows carry no "created by" column, such as deleting a product. Owners add nothing.
+        _actor = guard.current_actor()
+        if _actor is not None:
+            cursor.execute("SELECT set_config('app.actor_user_id', %s, true)", (str(int(_actor)),))
         yield conn, cursor
         conn.commit()
     except Exception:

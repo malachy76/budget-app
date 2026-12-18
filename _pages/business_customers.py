@@ -2,6 +2,7 @@
 import streamlit as st
 
 from styles import render_page_header
+from page_access import require_page, can, acting_user_id, technical_details, friendly_denials, CUSTOMERS
 from customers import (
     get_customers_with_balance, get_credit_summary, get_customer,
     get_customer_sales, get_sale_items, get_sale_payments, record_payment,
@@ -31,6 +32,8 @@ def _render_payment_rows(payments, kind, business_id, user_id):
         )
         if is_reversal or p["id"] in reversed_ids:
             continue
+        if not can("reverse_payments"):
+            continue
         open_key = f"_rev_open_{kind}_{p['id']}"
         if st.button("Reverse this payment\u2026", key=f"rev_btn_{kind}_{p['id']}"):
             st.session_state[open_key] = not st.session_state.get(open_key, False)
@@ -44,7 +47,7 @@ def _render_payment_rows(payments, kind, business_id, user_id):
                                        placeholder="e.g. Entered on the wrong customer")
                 if st.button("Confirm reversal", key=f"rev_confirm_{kind}_{p['id']}", type="primary"):
                     fn = reverse_payment if kind == "sale" else reverse_treatment_payment
-                    ok, msg = fn(p["id"], business_id, user_id, user_id, reason,
+                    ok, msg = fn(p["id"], business_id, user_id, acting_user_id(user_id), reason,
                                  idempotency_key=get_key(f"rev_{kind}_{p['id']}"))
                     if ok:
                         clear_key(f"rev_{kind}_{p['id']}")
@@ -69,6 +72,7 @@ def _render_phone_editor(customer_id, business_id, user_id, key_prefix):
             st.error(msg)
 
 
+@friendly_denials
 def render_business_customers(user_id):
     render_page_header()
     _flash = st.session_state.pop("_cust_flash", None)
@@ -76,14 +80,18 @@ def render_business_customers(user_id):
         st.success(_flash)
     st.markdown("### \U0001F465 Customers / Credit")
 
-    business_id = st.session_state.get("active_business_id")
-    if not business_id:
-        st.info("Select or create a business first, from Business Home.")
+    ctx = require_page(user_id, CUSTOMERS)
+    if ctx is None:
         return
+    business_id, user_id = ctx.business_id, ctx.owner_user_id
 
     detail_id = st.session_state.get("_credit_detail_customer_id")
     if detail_id:
         _render_customer_detail(detail_id, business_id, user_id)
+        return
+
+    if not can("view_customer_debts"):
+        _render_customers_basic(business_id, user_id)
         return
 
     try:
@@ -91,8 +99,7 @@ def render_business_customers(user_id):
         customers = get_customers_with_balance(business_id, user_id)
     except Exception as _e:
         st.error("Could not load customer credit data.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     _tm_on = is_treatment_management_enabled(business_id, user_id)
@@ -148,13 +155,39 @@ def render_business_customers(user_id):
                     st.rerun()
 
 
+def _render_customers_basic(business_id, user_id):
+    """Staff who may see customers but NOT what they owe: names and phone numbers only."""
+    st.info("You can see customer names and phone numbers. Balances and payments are not available to you.")
+    try:
+        customers = get_customers_with_balance(business_id, user_id)
+    except Exception as _e:
+        st.error("Could not load customers.")
+        technical_details(_e)
+        return
+    if not customers:
+        st.info("No customers recorded yet.")
+        return
+    for c in customers:
+        with st.container(border=True):
+            cc1, cc2 = st.columns([3, 1])
+            with cc1:
+                st.markdown(f"**{c['name']}**")
+                if (c["phone"] or "").strip():
+                    st.caption(f"\U0001F4DE {c['phone']}")
+                else:
+                    st.caption("No phone number on file")
+            with cc2:
+                if st.button("View Details", key=f"view_cust_{c['id']}", use_container_width=True):
+                    st.session_state["_credit_detail_customer_id"] = c["id"]
+                    st.rerun()
+
+
 def _render_customer_detail(customer_id, business_id, user_id):
     try:
         customer = get_customer(customer_id, business_id, user_id)
     except Exception as _e:
         st.error("Could not load this customer.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
     if customer is None:
         st.session_state["_credit_detail_customer_id"] = None
@@ -171,21 +204,25 @@ def _render_customer_detail(customer_id, business_id, user_id):
         st.success(_flash)
     if (customer["phone"] or "").strip():
         st.caption(f"\U0001F4DE {customer['phone']}")
-        if st.button("Change phone number", key=f"chg_phone_btn_{customer_id}"):
+        if can("add_customers") and st.button("Change phone number", key=f"chg_phone_btn_{customer_id}"):
             st.session_state[f"_chg_phone_{customer_id}"] = not st.session_state.get(f"_chg_phone_{customer_id}", False)
-        if st.session_state.get(f"_chg_phone_{customer_id}", False):
+        if st.session_state.get(f"_chg_phone_{customer_id}", False) and can("add_customers"):
             _render_phone_editor(customer_id, business_id, user_id, "chg")
     else:
         st.markdown(":red[\u26A0\uFE0F No phone number on file. Add one \u2014 it is required for credit.]")
-        _render_phone_editor(customer_id, business_id, user_id, "add")
+        if can("add_customers"):
+            _render_phone_editor(customer_id, business_id, user_id, "add")
+
+    if not can("view_customer_debts"):
+        st.info("You can see this customer's details, but not what they owe or their payments.")
+        return
 
     try:
         sales = get_customer_sales(customer_id, business_id, user_id)
-        tx_list = get_customer_treatments(customer_id, business_id, user_id)
+        tx_list = get_customer_treatments(customer_id, business_id, user_id) if can("view_treatments") else []
     except Exception as _e:
         st.error("Could not load this customer's transactions.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     if not sales and not tx_list:
@@ -261,11 +298,11 @@ def _render_customer_detail(customer_id, business_id, user_id):
                         st.caption("No payments recorded yet.")
                     _render_payment_rows(payments, "sale", business_id, user_id)
 
-            if sale["outstanding"] > 0:
+            if sale["outstanding"] > 0 and can("receive_debt_payments"):
                 if st.button("Record a payment", key=f"toggle_pay_{sale['id']}", use_container_width=True):
                     st.session_state[f"_show_pay_{sale['id']}"] = not st.session_state.get(f"_show_pay_{sale['id']}", False)
 
-            if sale["outstanding"] > 0 and st.session_state.get(f"_show_pay_{sale['id']}", False):
+            if sale["outstanding"] > 0 and can("receive_debt_payments") and st.session_state.get(f"_show_pay_{sale['id']}", False):
                 with st.container(border=True):
                     st.caption(f"Enter the amount the customer is paying now (max \u20A6{sale['outstanding']:,.2f}).")
                     pay_key = f"pay_amount_{sale['id']}"
@@ -294,7 +331,7 @@ def _render_customer_detail(customer_id, business_id, user_id):
                                 st.error("Enter a payment amount greater than zero.")
                             else:
                                 ok, msg = record_payment(
-                                    sale["id"], business_id, user_id, user_id,
+                                    sale["id"], business_id, user_id, acting_user_id(user_id),
                                     pay_amount, pay_method, pay_note,
                                     idempotency_key=get_key(f"pay_sale_{sale['id']}"),
                                 )
@@ -347,11 +384,11 @@ def _render_customer_detail(customer_id, business_id, user_id):
                         st.caption("No payments recorded yet.")
                     _render_payment_rows(tx_payments, "treatment", business_id, user_id)
 
-            if tx["outstanding"] > 0:
+            if tx["outstanding"] > 0 and can("receive_treatment_payments"):
                 if st.button("Record a payment", key=f"toggle_tx_pay2_{tx['id']}", use_container_width=True):
                     st.session_state[f"_show_tx_pay2_{tx['id']}"] = not st.session_state.get(f"_show_tx_pay2_{tx['id']}", False)
 
-            if tx["outstanding"] > 0 and st.session_state.get(f"_show_tx_pay2_{tx['id']}", False):
+            if tx["outstanding"] > 0 and can("receive_treatment_payments") and st.session_state.get(f"_show_tx_pay2_{tx['id']}", False):
                 with st.container(border=True):
                     st.caption(f"Enter the amount being paid now (max \u20A6{tx['outstanding']:,.2f}).")
                     pay_key = f"tx_pay2_amount_{tx['id']}"
@@ -380,7 +417,7 @@ def _render_customer_detail(customer_id, business_id, user_id):
                                 st.error("Enter a payment amount greater than zero.")
                             else:
                                 ok, msg = record_treatment_payment(
-                                    tx["id"], business_id, user_id, user_id,
+                                    tx["id"], business_id, user_id, acting_user_id(user_id),
                                     pay_amount, pay_method, pay_note,
                                     idempotency_key=get_key(f"pay_tx_{tx['id']}"),
                                 )

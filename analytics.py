@@ -37,7 +37,8 @@ def get_analytics():
             daily_rows = [(r["login_date"], r["active_users"]) for r in cursor.fetchall()]
             cursor.execute("""
                 SELECT id, surname, other_names, email, last_login FROM users
-                WHERE email_verified=1 AND (last_login IS NULL OR last_login < %s)
+                WHERE email_verified=1 AND account_type = 'user'
+                  AND (last_login IS NULL OR last_login < %s)
                 ORDER BY last_login ASC
             """, (cutoff_7,))
             inactive_users = [(r["id"], r["surname"], r["other_names"], r["email"], r["last_login"]) for r in cursor.fetchall()]

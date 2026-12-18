@@ -9,6 +9,7 @@
 # throughout the rest of the app; businesses add one more layer on top.
 
 from db import get_db
+from guard import guarded
 
 # Phase 5B-1: Treatment Management is a pharmacy-style feature and is a
 # per-business setting (businesses.treatment_management_enabled), NOT
@@ -97,6 +98,7 @@ def is_treatment_management_enabled(business_id, owner_user_id):
     return bool(biz and biz["treatment_management_enabled"])
 
 
+@guarded("manage_settings")
 def set_treatment_management(business_id, owner_user_id, enabled):
     """Owner switches Treatment Management on or off. Turning it off NEVER
     deletes or edits anything: existing treatments, payments, balances and

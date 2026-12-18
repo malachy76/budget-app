@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from db import get_db
+from guard import guarded
 from business import get_business
 from contacts import normalize_phone
 from baddebt import active_write_off_sql, _treatment_total_sql, SOURCE_SALE, SOURCE_TREATMENT
@@ -43,6 +44,7 @@ def _check(key, title, rows, detail_ok, detail_bad, limit=5):
     }
 
 
+@guarded("view_financial_summaries")
 def reconcile_business(business_id, owner_user_id):
     if get_business(business_id, owner_user_id) is None:
         raise ReconcileError("This business was not found, or does not belong to you.")
