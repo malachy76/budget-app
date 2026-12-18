@@ -32,6 +32,7 @@ import costing
 import integrity
 from costing import CostingError
 from db import get_db
+from guard import guarded
 from business import get_business
 from sales import PAYMENT_METHODS
 
@@ -179,6 +180,7 @@ def _compute(cursor, business_id, sale_id, lines, for_update):
     }
 
 
+@guarded("process_returns")
 def preview_return(business_id, owner_user_id, sale_id, lines):
     """What a return WOULD do, for the review screen. Writes nothing. Returns (preview_dict, None) or (None, message)."""
     _require_business(business_id, owner_user_id)
@@ -191,6 +193,7 @@ def preview_return(business_id, owner_user_id, sale_id, lines):
         return None, integrity.friendly_db_error(e)
 
 
+@guarded("process_returns")
 def create_sale_return(business_id, owner_user_id, created_by_user_id, sale_id, lines, reason, refund_method=None, note=None, idempotency_key=None):
     """Record a return. lines = [{"sale_item_id", "quantity", "condition"}]. Returns (return_id, message); on failure (None, message) and NOTHING is written."""
     _require_business(business_id, owner_user_id)
@@ -291,6 +294,7 @@ def create_sale_return(business_id, owner_user_id, created_by_user_id, sale_id, 
 
 # ── Reading ──────────────────────────────────────────────────────────────────
 
+@guarded("process_returns")
 def get_sale_for_return(business_id, owner_user_id, sale_id):
     """The original sale as the Returns screen needs it: header, each item with how many are still eligible, and the money position. None if the sale is not in this business."""
     _require_business(business_id, owner_user_id)
@@ -328,6 +332,7 @@ def get_sale_for_return(business_id, owner_user_id, sale_id):
     }
 
 
+@guarded("process_returns")
 def get_recent_sales(business_id, owner_user_id, limit=15):
     """Latest sales, for picking one without typing its number."""
     _require_business(business_id, owner_user_id)
@@ -340,6 +345,7 @@ def get_recent_sales(business_id, owner_user_id, limit=15):
         return cursor.fetchall()
 
 
+@guarded("process_returns", "view_sales", any_of=True)
 def get_returns(business_id, owner_user_id, sale_id=None, limit=30):
     """Return records (newest first), optionally for one sale."""
     _require_business(business_id, owner_user_id)
@@ -355,6 +361,7 @@ def get_returns(business_id, owner_user_id, sale_id=None, limit=30):
         return cursor.fetchall()
 
 
+@guarded("process_returns", "view_sales", any_of=True)
 def get_return(business_id, owner_user_id, return_id):
     """One return with its items, or None if it is not in this business."""
     _require_business(business_id, owner_user_id)

@@ -36,6 +36,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import psycopg2.errors
 
 from db import get_db
+from guard import guarded
 from business import get_business
 from sales import PAYMENT_METHODS
 from returns import return_credit_sql
@@ -278,6 +279,7 @@ def _fail(e):
 
 # ── Write-off ───────────────────────────────────────────────────────────────
 
+@guarded("manage_bad_debts")
 def write_off_debt(source_type, transaction_id, business_id, owner_user_id, created_by_user_id, amount, reason_category, reason_note, idempotency_key):
     """Writes off all or part of one transaction's collectible balance. Returns (write_off_id, message) or (None, error_message); on failure nothing is written."""
     try:
@@ -328,6 +330,7 @@ def write_off_debt(source_type, transaction_id, business_id, owner_user_id, crea
         return _fail(e)
 
 
+@guarded("manage_bad_debts")
 def reverse_write_off(write_off_id, business_id, owner_user_id, created_by_user_id, reason):
     """Auditable correction: records a reversal row (the write-off row stays forever) so the amount becomes collectible again. Not allowed if that would leave more recovered than written off on the transaction."""
     try:
@@ -373,6 +376,7 @@ def reverse_write_off(write_off_id, business_id, owner_user_id, created_by_user_
 
 # ── Recovery ────────────────────────────────────────────────────────────────
 
+@guarded("manage_bad_debts")
 def record_recovery(source_type, transaction_id, business_id, owner_user_id, created_by_user_id, amount, payment_method, note, idempotency_key):
     """Money received against a PREVIOUSLY WRITTEN-OFF amount. Reduces the unrecovered written-off balance only. Creates no sale, touches no inventory, never alters collectible debt or any payment row."""
     try:
@@ -421,6 +425,7 @@ def record_recovery(source_type, transaction_id, business_id, owner_user_id, cre
 
 # ── Reads (all scoped to business_id AND verified owner) ────────────────────
 
+@guarded("view_bad_debts", "view_customer_debts", any_of=True)
 def get_transaction_snapshot(source_type, transaction_id, business_id, owner_user_id):
     """Figures for the confirmation screen: customer, original total, paid, previously written off, collectible, recovered. None if not found."""
     _require_business(business_id, owner_user_id)
@@ -452,6 +457,7 @@ def _rows_with_customers(business_id, where_sql, source_type=None):
     return rows
 
 
+@guarded("view_bad_debts")
 def get_collectible_debts(business_id, owner_user_id, source_type=None):
     """Transactions that still have a collectible balance (candidates for a write-off). Only transactions linked to a customer are listed."""
     _require_business(business_id, owner_user_id)
@@ -459,6 +465,7 @@ def get_collectible_debts(business_id, owner_user_id, source_type=None):
         business_id, "x.total - x.paid - x.written_off > 0", source_type)
 
 
+@guarded("view_bad_debts")
 def get_unrecovered_write_offs(business_id, owner_user_id, source_type=None):
     """Transactions with a written-off balance not yet recovered (candidates for recording a recovery)."""
     _require_business(business_id, owner_user_id)
@@ -466,6 +473,7 @@ def get_unrecovered_write_offs(business_id, owner_user_id, source_type=None):
         business_id, "x.written_off - x.recovered > 0", source_type)
 
 
+@guarded("view_bad_debts")
 def get_bad_debt_summary(business_id, owner_user_id):
     """Lifetime totals. 'Written off' counts ACTIVE (non-reversed) write-offs only; reversed ones are shown separately."""
     _require_business(business_id, owner_user_id)
@@ -516,6 +524,7 @@ def _paid_before(cursor, source_type, tx_id, business_id, at):
     return cursor.fetchone()["s"]
 
 
+@guarded("view_bad_debts")
 def get_write_off_events(business_id, owner_user_id, start_date=None, end_date=None, source_type=None):
     """Every write-off (including reversed ones, flagged) dated by the day it was actually made — never by the original sale date. Newest first."""
     _require_business(business_id, owner_user_id)
@@ -566,6 +575,7 @@ def get_write_off_events(business_id, owner_user_id, start_date=None, end_date=N
         return events
 
 
+@guarded("view_bad_debts")
 def get_recovery_events(business_id, owner_user_id, start_date=None, end_date=None, source_type=None):
     """Every recovery, dated by the day the money was actually received."""
     _require_business(business_id, owner_user_id)
@@ -603,6 +613,7 @@ def get_recovery_events(business_id, owner_user_id, start_date=None, end_date=No
         return events
 
 
+@guarded("view_bad_debts")
 def get_transaction_history(source_type, transaction_id, business_id, owner_user_id):
     """Full chronological history of one transaction: ordinary payments, write-offs, reversals and recoveries — each kept distinct."""
     _require_business(business_id, owner_user_id)

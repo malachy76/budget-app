@@ -55,6 +55,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 from db import get_db
+from guard import guarded
 from business import get_business
 from costing import known_cost_sql
 
@@ -221,6 +222,12 @@ def allocate_sale_events(sale, payments, returns):
 
 # ── The report ──────────────────────────────────────────────────────────────
 
+@guarded("view_daily_reports",
+         redact=(("view_profit", ("cogs_on_collected", "gross_margin_pct", "realised_gross_profit",
+                                  "profit_incomplete", "revenue_with_unknown_cost", "unknown_cost_items",
+                                  "unknown_cost_sales", "unknown_cost_treatments")),
+                 ("view_customer_debts", ("opening_debt", "closing_debt", "closing_stock_debt",
+                                          "closing_treatment_debt", "expected_closing_debt", "debtors"))))
 def get_cash_basis_report(business_id, owner_user_id, start_date, end_date):
     """Everything for the End-of-Day / period summary, cash basis. start_date/end_date are Africa/Lagos business dates, inclusive."""
     _require_business(business_id, owner_user_id)

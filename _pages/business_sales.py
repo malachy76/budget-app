@@ -3,10 +3,12 @@ import streamlit as st
 from decimal import Decimal
 
 from styles import render_page_header
+from page_access import require_page, can, acting_user_id, technical_details, friendly_denials, SALES
 from sales import get_sale_products, create_sale, PAYMENT_METHODS
 from ui_idempotency import get_key, clear_key
 
 
+@friendly_denials
 def render_business_sales(user_id):
     render_page_header()
     st.markdown("### \U0001F6D2 Sales / Point of Sale")
@@ -14,17 +16,16 @@ def render_business_sales(user_id):
     if _flash:
         st.success(_flash)
 
-    business_id = st.session_state.get("active_business_id")
-    if not business_id:
-        st.info("Select or create a business first, from Business Home.")
+    ctx = require_page(user_id, SALES)
+    if ctx is None:
         return
+    business_id, user_id = ctx.business_id, ctx.owner_user_id
 
     try:
         products = get_sale_products(business_id, user_id)
     except Exception as _e:
         st.error("Could not load products for sale.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     if not products:
@@ -148,7 +149,7 @@ def render_business_sales(user_id):
             # The customer is found/created inside the sale's own transaction,
             # so a rejected sale leaves nothing behind.
             sale_id, msg = create_sale(
-                business_id, user_id, user_id,
+                business_id, user_id, acting_user_id(user_id),
                 [{"product_id": it["product_id"], "quantity": it["quantity"]} for it in cart],
                 None, amount_paid, payment_method,
                 idempotency_key=get_key("sale"),

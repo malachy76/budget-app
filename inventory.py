@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from db import get_db
+from guard import guarded
 from business import get_business
 import costing
 import integrity
@@ -88,6 +89,7 @@ def _to_decimal(value, field_name):
 
 # ── Products ─────────────────────────────────────────────────────────────────
 
+@guarded("add_products")
 def create_product(business_id, owner_user_id, created_by_user_id, name, category, sku, unit, purchase_price, selling_price, opening_stock, low_stock_threshold, expiry_date):
     """purchase_price semantics (Phase 5B-2): * a number (including an explicit 0) -> the cost is KNOWN. 0 means the owner states the product genuinely costs nothing. * None / blank -> the cost is UNKNOWN. Sales of it will be recorded with an unknown cost and excluded from gross profit (with a warning) until the owner sets a cost. Unit costs are stored to 6 decimals; quantities must have <= 3 decimals."""
     _require_business(business_id, owner_user_id)
@@ -144,6 +146,7 @@ def create_product(business_id, owner_user_id, created_by_user_id, name, categor
         return None, str(e)
 
 
+@guarded("view_inventory", redact=(("view_cost_prices", ("purchase_price", "cost_known")),))
 def get_products(business_id, owner_user_id, include_inactive=False):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -160,6 +163,7 @@ def get_products(business_id, owner_user_id, include_inactive=False):
         return cursor.fetchall()
 
 
+@guarded("view_inventory", redact=(("view_cost_prices", ("purchase_price", "cost_known")),))
 def get_product(product_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -196,6 +200,7 @@ def expiry_status(product):
 
 # ── Stock adjustments ────────────────────────────────────────────────────────
 
+@guarded("adjust_stock")
 def adjust_stock(product_id, business_id, owner_user_id, created_by_user_id, direction, quantity, reason, unit_cost=None, idempotency_key=None):
     """direction: 'add' or 'remove'. reason must be a key from ADD_REASONS / REMOVE_REASONS matching the direction. WEIGHTED-AVERAGE COSTING (Phase 5B-2) applies ONLY to the one reason that is a genuine stock receipt: 'New delivery / Purchase' (movement_type='purchase'). unit_cost is required for it (0 is allowed = a free delivery) and products.purchase_price — the running average cost per unit — becomes (stock_before x avg_cost + qty x unit_cost) / (stock_before + qty) at 6-decimal precision (costing.weighted_average). Special cases: * no stock on hand -> the new cost simply becomes the cost. * stock on hand has an UNKNOWN cost -> the average cannot be known, so the product's cost STAYS unknown (the delivery's own cost is still recorded on the movement). The owner can fix it with set_product_cost or it resolves itself once the old stock is gone. Never guessed as 0. Sales, debt payments, corrections, damaged/expired/lost stock never touch the cost: they carry no purchase information. Phase 5B-3: idempotency_key — the same submission reference sent again returns (True, "...already recorded...") and changes nothing, so a double-click / rerun / timeout-retry can't add (or remove) the same delivery twice or average its cost in twice. Every adjustment already records its reason (movement note) and who made it. """
     _require_business(business_id, owner_user_id)
@@ -315,6 +320,7 @@ def adjust_stock(product_id, business_id, owner_user_id, created_by_user_id, dir
         return False, integrity.friendly_db_error(e)
 
 
+@guarded("set_product_cost")
 def set_product_cost(product_id, business_id, owner_user_id, created_by_user_id, new_cost, idempotency_key=None):
     """Owner states the product's CURRENT cost per unit (including an explicit 0 = genuinely costs nothing). Changes the cost basis going FORWARD only: sales already recorded keep the cost they were made with. Logged as a zero-quantity 'cost_set' movement so there is an audit trail. This is the only way, besides a delivery onto empty stock, to turn an unknown cost into a known one — it is never filled in automatically."""
     _require_business(business_id, owner_user_id)
@@ -360,6 +366,7 @@ def set_product_cost(product_id, business_id, owner_user_id, created_by_user_id,
         return False, integrity.friendly_db_error(e)
 
 
+@guarded("view_inventory", redact=(("view_cost_prices", ("unit_cost",)),))
 def get_movement_history(product_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -376,6 +383,7 @@ def get_movement_history(product_id, business_id, owner_user_id):
 
 # ── Delete ───────────────────────────────────────────────────────────────────
 
+@guarded("delete_products")
 def delete_product(product_id, business_id, owner_user_id):
     """Permanently deletes a product that has no inventory history, or archives (is_active=0) one that does, so accounting/stock history is never silently lost. Returns (action, message) where action is 'deleted', 'archived', or None on failure."""
     _require_business(business_id, owner_user_id)
@@ -429,6 +437,7 @@ def delete_product(product_id, business_id, owner_user_id):
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 
+@guarded("view_inventory", redact=(("view_cost_prices", ("inventory_value", "unknown_cost_products")),))
 def get_inventory_summary(business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):

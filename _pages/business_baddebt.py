@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from styles import render_page_header
+from page_access import require_page, can, acting_user_id, technical_details, friendly_denials, BAD_DEBTS
 from sales import PAYMENT_METHODS
 from baddebt import (
     WRITE_OFF_REASONS, OTHER_REASON, SOURCE_SALE, SOURCE_TREATMENT, SOURCE_LABELS,
@@ -67,14 +68,19 @@ def _new_key():
     return uuid.uuid4().hex
 
 
+@friendly_denials
 def render_business_baddebt(user_id):
     render_page_header()
     st.markdown("### \U0001F9FE Bad Debts")
 
-    business_id = st.session_state.get("active_business_id")
-    if not business_id:
-        st.info("Select or create a business first, from Business Home.")
+    ctx = require_page(user_id, BAD_DEBTS)
+    if ctx is None:
         return
+    business_id, user_id = ctx.business_id, ctx.owner_user_id
+
+    if not can("manage_bad_debts"):                 # no half-finished write-off / recovery flow can linger for them
+        for _k in ("_bd_wo_target", "_bd_wo_review", "_bd_rec_target", "_bd_rec_key"):
+            st.session_state.pop(_k, None)
 
     flash = st.session_state.pop("_bd_flash", None)
     if flash:
@@ -84,8 +90,7 @@ def render_business_baddebt(user_id):
         s = get_bad_debt_summary(business_id, user_id)
     except Exception as _e:
         st.error("Could not load bad-debt data.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
 
     c1, c2 = st.columns(2)
@@ -132,8 +137,7 @@ def _render_write_off_list(business_id, user_id):
         rows = get_collectible_debts(business_id, user_id, _TYPE_FILTERS[type_label])
     except Exception as _e:
         st.error("Could not load customer debts.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
     if not rows:
         st.info("No customer debts waiting to be collected.")
@@ -149,7 +153,7 @@ def _render_write_off_list(business_id, user_id):
             m3, m4 = st.columns(2)
             m3.metric("Written off", _naira(r["written_off"]))
             m4.metric("Still collectible", _naira(r["collectible"]))
-            if st.button("Write off\u2026", key=f"bd_wo_btn_{r['source_type']}_{r['tx_id']}",
+            if can("manage_bad_debts") and st.button("Write off\u2026", key=f"bd_wo_btn_{r['source_type']}_{r['tx_id']}",
                          use_container_width=True):
                 st.session_state["_bd_wo_target"] = (r["source_type"], r["tx_id"])
                 st.session_state.pop("_bd_wo_review", None)
@@ -168,8 +172,7 @@ def _render_write_off_form(business_id, user_id):
         snap = get_transaction_snapshot(source_type, tx_id, business_id, user_id)
     except Exception as _e:
         st.error("Could not load this transaction.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         snap = None
     if snap is None or snap["collectible"] <= 0:
         st.warning("This transaction no longer has a collectible balance.")
@@ -247,7 +250,7 @@ def _render_write_off_form(business_id, user_id):
     if b1.button("Confirm write-off", type="primary", key="bd_wo_confirm",
                  disabled=not ack, use_container_width=True):
         wid, msg = write_off_debt(
-            source_type, tx_id, business_id, user_id, user_id, amount,
+            source_type, tx_id, business_id, user_id, acting_user_id(user_id), amount,
             review["reason"], review["note"], review["key"],
         )
         if wid:
@@ -273,8 +276,7 @@ def _render_recovery_list(business_id, user_id):
         rows = get_unrecovered_write_offs(business_id, user_id, _TYPE_FILTERS[type_label])
     except Exception as _e:
         st.error("Could not load written-off debts.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
     if not rows:
         st.info("No written-off debts waiting to be recovered.")
@@ -288,7 +290,7 @@ def _render_recovery_list(business_id, user_id):
             m1.metric("Written off", _naira(r["written_off"]))
             m2.metric("Recovered so far", _naira(r["recovered"]))
             st.markdown(f":orange[Still unrecovered: **{_naira(r['unrecovered'])}**]")
-            if st.button("Record recovery\u2026", key=f"bd_rec_btn_{r['source_type']}_{r['tx_id']}",
+            if can("manage_bad_debts") and st.button("Record recovery\u2026", key=f"bd_rec_btn_{r['source_type']}_{r['tx_id']}",
                          use_container_width=True):
                 st.session_state["_bd_rec_target"] = (r["source_type"], r["tx_id"])
                 st.session_state["_bd_rec_key"] = _new_key()
@@ -306,8 +308,7 @@ def _render_recovery_form(business_id, user_id):
         snap = get_transaction_snapshot(source_type, tx_id, business_id, user_id)
     except Exception as _e:
         st.error("Could not load this transaction.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         snap = None
     if snap is None or snap["unrecovered"] <= 0:
         st.warning("Nothing is left to recover on this transaction.")
@@ -343,7 +344,7 @@ def _render_recovery_form(business_id, user_id):
             st.error("Enter an amount greater than zero.")
         else:
             rid, msg = record_recovery(
-                source_type, tx_id, business_id, user_id, user_id,
+                source_type, tx_id, business_id, user_id, acting_user_id(user_id),
                 Decimal(str(amt)), method, note, st.session_state["_bd_rec_key"],
             )
             if rid:
@@ -383,8 +384,7 @@ def _render_written_off_history(business_id, user_id):
         events = get_write_off_events(business_id, user_id, start, end, _TYPE_FILTERS[type_label])
     except Exception as _e:
         st.error("Could not load write-offs.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
     if not events:
         st.info("No write-offs found for this selection.")
@@ -418,7 +418,7 @@ def _render_written_off_history(business_id, user_id):
             if st.session_state.get(hk, False):
                 _render_history_block(e["source_type"], e["tx_id"], business_id, user_id)
 
-            if not e["reversed"]:
+            if not e["reversed"] and can("manage_bad_debts"):
                 rk = f"_bd_show_rev_{e['id']}"
                 if st.button("Reverse this write-off\u2026", key=f"bd_rev_btn_{e['id']}", use_container_width=True):
                     st.session_state[rk] = not st.session_state.get(rk, False)
@@ -430,7 +430,7 @@ def _render_written_off_history(business_id, user_id):
                         )
                         reason = st.text_input("Why is it being reversed? (required)", key=f"bd_rev_reason_{e['id']}")
                         if st.button("Confirm reversal", key=f"bd_rev_confirm_{e['id']}", type="primary"):
-                            ok, msg = reverse_write_off(e["id"], business_id, user_id, user_id, reason)
+                            ok, msg = reverse_write_off(e["id"], business_id, user_id, acting_user_id(user_id), reason)
                             if ok:
                                 st.session_state["_bd_flash"] = msg
                                 st.session_state.pop(rk, None)
@@ -448,8 +448,7 @@ def _render_recovery_history(business_id, user_id):
         events = get_recovery_events(business_id, user_id, start, end, _TYPE_FILTERS[type_label])
     except Exception as _e:
         st.error("Could not load recoveries.")
-        with st.expander("Technical details"):
-            st.code(str(_e))
+        technical_details(_e)
         return
     if not events:
         st.info("No recoveries found for this selection.")

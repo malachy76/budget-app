@@ -30,6 +30,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from db import get_db
+from guard import guarded
 from business import get_business
 from contacts import normalize_phone
 import costing
@@ -81,6 +82,7 @@ def _require_business(business_id, owner_user_id):
 
 # ── Create ───────────────────────────────────────────────────────────────────
 
+@guarded("record_treatments")
 def create_treatment(business_id, owner_user_id, created_by_user_id, patient_identifier, patient_phone, diagnosis, start_date, duration_days, notes, items, service_charge=0, idempotency_key=None):
     """ patient_phone and diagnosis are both optional — this records what a qualified person already determined (a condition name, a phone number for contact), never something the app infers or suggests. service_charge is a flat fee (e.g. a consultation charge), separate from whatever medicines end up dispensed — see get_treatment_billing(). items: list of dicts with keys product_id, quantity_per_administration, administrations_per_day (optional), duration_days (optional), route (optional), notes (optional). Writes treatments + treatment_items only — no inventory effect. Phase 5B-3: idempotency_key makes a double-submit return the ORIGINAL treatment instead of creating a second one (which would bill the service charge twice), and the patient's customer record is found/created INSIDE the same transaction so a failed creation leaves nothing behind. """
     biz = _require_business(business_id, owner_user_id)
@@ -207,6 +209,7 @@ def create_treatment(business_id, owner_user_id, created_by_user_id, patient_ide
 
 # ── Reads ────────────────────────────────────────────────────────────────────
 
+@guarded("view_treatments")
 def get_treatments(business_id, owner_user_id, status_filter=None):
     """Includes drug_names — a single comma-joined summary of every product used in each treatment, computed in one aggregate query rather than one extra query per treatment row (which would otherwise be an N+1 query pattern on this list page)."""
     _require_business(business_id, owner_user_id)
@@ -231,6 +234,7 @@ def get_treatments(business_id, owner_user_id, status_filter=None):
         return cursor.fetchall()
 
 
+@guarded("view_treatments")
 def get_treatment(treatment_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -241,6 +245,7 @@ def get_treatment(treatment_id, business_id, owner_user_id):
         return cursor.fetchone()
 
 
+@guarded("view_treatments")
 def get_treatment_items(treatment_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -255,6 +260,7 @@ def get_treatment_items(treatment_id, business_id, owner_user_id):
         return cursor.fetchall()
 
 
+@guarded("view_treatments", redact=(("view_cost_prices", ("unit_cost", "cost_known")),))
 def get_dispensing_history(treatment_item_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -268,6 +274,7 @@ def get_dispensing_history(treatment_item_id, business_id, owner_user_id):
         return cursor.fetchall()
 
 
+@guarded("view_treatments")
 def get_treatment_dashboard_summary(business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     today = date.today()
@@ -287,6 +294,7 @@ def get_treatment_dashboard_summary(business_id, owner_user_id):
 
 # ── Status changes (always explicit — never date-driven) ────────────────────
 
+@guarded("record_treatments")
 def update_treatment_status(treatment_id, business_id, owner_user_id, new_status):
     biz = _require_business(business_id, owner_user_id)
     if not biz["treatment_management_enabled"]:
@@ -310,6 +318,7 @@ def update_treatment_status(treatment_id, business_id, owner_user_id, new_status
 
 # ── Dispensing (the only treatment event that touches inventory) ────────────
 
+@guarded("dispense_treatments")
 def record_dispensing(treatment_item_id, business_id, owner_user_id, created_by_user_id, quantity, note, idempotency_key=None):
     """Phase 5B-3: idempotency_key — the same submission reference sent again returns (True, "...already recorded...") and dispenses nothing more, so a double-click / rerun / timeout-retry can't take stock out twice or bill the patient twice."""
     biz = _require_business(business_id, owner_user_id)
@@ -430,6 +439,8 @@ def record_dispensing(treatment_item_id, business_id, owner_user_id, created_by_
 # of real, historical, locked-in events — never a number that could have
 # been retroactively altered by a later price change.
 
+@guarded("view_treatments",
+         redact=(("view_profit", ("cogs", "gross_profit", "incomplete", "lines_missing_cost")),))
 def get_treatment_billing(treatment_id, business_id, owner_user_id):
     """Returns total_bill, amount_paid, outstanding, payment_status, and (where every dispensing line has a known cost) cogs/gross_profit. Lines dispensed before the 5A-2 migration have NULL unit_price/ unit_cost — excluded from the bill and cost sums, counted separately as `lines_missing_price`, never treated as free or zero-cost."""
     _require_business(business_id, owner_user_id)
@@ -497,6 +508,7 @@ def get_treatment_billing(treatment_id, business_id, owner_user_id):
         }
 
 
+@guarded("receive_treatment_payments")
 def record_treatment_payment(treatment_id, business_id, owner_user_id, created_by_user_id, amount, payment_method, note, idempotency_key=None):
     """Phase 5B-3: idempotency_key (same reference again => original result, nothing new written); amount must have at most 2 decimals; the payment method must be a known one. Everything else is the 5A behaviour."""
     _require_business(business_id, owner_user_id)
@@ -600,6 +612,7 @@ def record_treatment_payment(treatment_id, business_id, owner_user_id, created_b
         return None, integrity.friendly_db_error(e)
 
 
+@guarded("reverse_payments")
 def reverse_treatment_payment(payment_id, business_id, owner_user_id, created_by_user_id, reason, idempotency_key=None):
     """Correct a treatment payment recorded by mistake. Same model as customers.reverse_payment: a NEW negative compensating row linked to the original (UNIQUE — reversible once), treatments.amount_paid reduced in the same locked transaction, original row kept forever. Not blocked by the Treatment Management switch (like payments), so a debt can always be corrected. If undoing it leaves money owing, the patient's customer record must have a valid phone number."""
     _require_business(business_id, owner_user_id)
@@ -698,6 +711,7 @@ def reverse_treatment_payment(payment_id, business_id, owner_user_id, created_by
         return None, integrity.friendly_db_error(e)
 
 
+@guarded("view_treatments", "view_daily_reports", any_of=True)
 def get_today_treatment_summary(business_id, owner_user_id):
     """Treatment-side revenue and collections for today, using the same transaction-dated convention as sales.get_today_sales_summary(): revenue is dated by when it was actually earned (dispensing date for medicine charges, creation date for the flat service charge), collections are dated by when the payment was actually received — these can be two different dates for the same treatment."""
     _require_business(business_id, owner_user_id)
@@ -721,6 +735,7 @@ def get_today_treatment_summary(business_id, owner_user_id):
         }
 
 
+@guarded("view_treatments")
 def get_treatment_payments(treatment_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):

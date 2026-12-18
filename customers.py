@@ -21,6 +21,7 @@
 from decimal import Decimal, InvalidOperation
 
 from db import get_db
+from guard import guarded
 from business import get_business
 from contacts import normalize_phone
 import costing
@@ -96,6 +97,9 @@ def _get_treatment_outstanding_by_customer(business_id, cursor):
     return by_customer
 
 
+@guarded("view_customers", "view_customer_debts", any_of=True,
+         redact=(("view_customer_debts", ("stock_sale_outstanding", "total_outstanding", "treatment_outstanding",
+                                         "unpaid_sales_count", "unpaid_treatments_count")),))
 def get_customers_with_balance(business_id, owner_user_id):
     """Every customer for this business, with stock-sale and treatment outstanding balances shown separately AND combined, plus the most recent activity date across both. Customers with zero debt are still included (all zeros) so a fully-paid customer isn't hidden."""
     _require_business(business_id, owner_user_id)
@@ -150,6 +154,7 @@ def get_customers_with_balance(business_id, owner_user_id):
     return results
 
 
+@guarded("view_customer_debts")
 def get_credit_summary(business_id, owner_user_id):
     """Combined totals across both sources. Deliberately built by aggregating get_customers_with_balance()'s own output rather than a second, separate query — guarantees this summary can never disagree with the per-customer breakdown shown right below it."""
     customers = get_customers_with_balance(business_id, owner_user_id)
@@ -167,6 +172,7 @@ def get_credit_summary(business_id, owner_user_id):
 
 # ── Customer detail ──────────────────────────────────────────────────────────
 
+@guarded("view_customers", "view_customer_debts", any_of=True)
 def get_customer(customer_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -177,6 +183,8 @@ def get_customer(customer_id, business_id, owner_user_id):
         return cursor.fetchone()
 
 
+@guarded("view_customer_debts", "view_sales", any_of=True,
+         redact=(("view_customer_debts", ("outstanding",)),))
 def get_customer_sales(customer_id, business_id, owner_user_id):
     """This customer's sales, newest first, each with its outstanding balance computed from total_amount - amount_paid."""
     _require_business(business_id, owner_user_id)
@@ -196,6 +204,7 @@ def get_customer_sales(customer_id, business_id, owner_user_id):
         return cursor.fetchall()
 
 
+@guarded("view_treatments", redact=(("view_customer_debts", ("outstanding",)),))
 def get_customer_treatments(customer_id, business_id, owner_user_id):
     """This customer's treatments, newest first, each with its computed total_bill and outstanding balance — same computation as treatments.get_treatment_billing(), just for a whole list at once."""
     _require_business(business_id, owner_user_id)
@@ -222,6 +231,8 @@ def get_customer_treatments(customer_id, business_id, owner_user_id):
         return results
 
 
+@guarded("view_sales", "view_customer_debts", "process_returns", any_of=True,
+         redact=(("view_cost_prices", ("unit_cost", "cost_known")),))
 def get_sale_items(sale_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -232,6 +243,7 @@ def get_sale_items(sale_id, business_id, owner_user_id):
         return cursor.fetchall()
 
 
+@guarded("view_sales", "view_customer_debts", any_of=True)
 def get_sale_payments(sale_id, business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -247,6 +259,7 @@ def get_sale_payments(sale_id, business_id, owner_user_id):
 
 # ── Recording a payment ──────────────────────────────────────────────────────
 
+@guarded("receive_debt_payments")
 def record_payment(sale_id, business_id, owner_user_id, created_by_user_id, amount, payment_method, note, idempotency_key=None):
     """Records a part- or full payment against an existing sale. Never touches sales.total_amount or any previous payment row — only adds a new payment row and increases sales.amount_paid by the same amount, inside one locked transaction so two near-simultaneous payments can't both read the same stale outstanding balance. Phase 5B-3 * idempotency_key: the same submission reference sent again returns (True, "...already recorded...") and writes nothing. Checked first, so a retry after a successful-but-unconfirmed attempt reports success rather than "already fully paid". * Amount must have at most 2 decimals (never silently rounded) so the payment row and sales.amount_paid can never drift apart. * The payment method must be one of sales.PAYMENT_METHODS."""
     _require_business(business_id, owner_user_id)
@@ -345,6 +358,7 @@ def record_payment(sale_id, business_id, owner_user_id, created_by_user_id, amou
         return None, integrity.friendly_db_error(e)
 
 
+@guarded("reverse_payments")
 def reverse_payment(payment_id, business_id, owner_user_id, created_by_user_id, reason, idempotency_key=None):
     """Correct a payment recorded by mistake (wrong amount, wrong sale, ...). NOTHING is edited or deleted: a NEW compensating payment row with the NEGATIVE amount is added, pointing at the payment it reverses (payments.reverses_payment_id, UNIQUE — a payment can be reversed once), and sales.amount_paid goes down by the same amount inside the same locked transaction. The original row stays forever, so the history reads 'payment +X' then 'reversal -X', each with who and when. Reports net the two correctly on the day the reversal was made. Rules: the reason is mandatory; only an original (positive) payment can be reversed; if undoing it leaves money owing, the customer must exist and have a valid phone number (the same rule as a credit sale)."""
     _require_business(business_id, owner_user_id)
@@ -451,6 +465,7 @@ def reverse_payment(payment_id, business_id, owner_user_id, created_by_user_id, 
         return None, integrity.friendly_db_error(e)
 
 
+@guarded("add_customers")
 def update_customer_phone(customer_id, business_id, owner_user_id, phone):
     """Add or correct an existing customer's phone number (Phase 5B-1). Blank / whitespace-only / invalid numbers are rejected and nothing is changed. Scoped to the business AND its verified owner. Returns (True, message) or (None, error)."""
     try:

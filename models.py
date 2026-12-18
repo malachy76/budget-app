@@ -8,6 +8,7 @@ import streamlit as st
 from db import get_db
 import schema_5b3
 import schema_5c
+import schema_5d
 
 
 def _col_type(cursor, table, column):
@@ -212,6 +213,15 @@ def create_tables():
         # nothing existing is altered, and until a return is recorded every
         # figure in the app is unchanged.
         for _stmt in schema_5c.statements():
+            cursor.execute(_stmt)
+
+        # ── Phase 5D: staff accounts & role-based permissions ──────────────────
+        # Two additive columns on users (constant defaults, so every existing user
+        # — every existing business owner — stays a plain 'user'), three NEW tables
+        # and an append-only trigger on the NEW audit table (see schema_5d.py and
+        # migrations/phase_5d_staff_permissions.sql). Additive and repeatable; no
+        # owner is copied into the staff tables and nothing existing is rewritten.
+        for _stmt in schema_5d.statements():
             cursor.execute(_stmt)
 
         # Partial unique index: allows many NULLs (existing users without a

@@ -30,11 +30,16 @@ from auth      import (
     invalidate_onboarding_cache,  # OPTIMIZED: cache invalidation helper
 )
 from db        import get_db
+from guard     import set_acting, clear_acting
 from retention import run_retention_engine, get_unread_count, get_streak
 from utils     import save_expense
 from datetime  import datetime
 
 inject_styles()
+
+# Phase 5D: every run starts with NO "acting staff user". A staff session sets it below, so a
+# previous run's identity can never leak into this one (e.g. owner after staff on one thread).
+clear_acting()
 
 # create_tables is decorated with @st.cache_resource — runs once per server
 # process regardless of how many users or reruns. Zero cost on every call after
@@ -219,10 +224,21 @@ user_id = st.session_state.user_id
 _user_cache_key = f"_user_row_{user_id}"
 if _user_cache_key not in st.session_state:
     with get_db() as (conn, cursor):
-        cursor.execute("SELECT surname, other_names, role FROM users WHERE id=%s", (user_id,))
+        cursor.execute("SELECT surname, other_names, role, account_type FROM users WHERE id=%s", (user_id,))
         st.session_state[_user_cache_key] = cursor.fetchone()
 user = st.session_state[_user_cache_key]
 st.session_state.user_role = user["role"]
+
+# ── Phase 5D: staff logins live in a business-only staff area ─────────────────
+# Handled BEFORE the retention engine, the sidebar, the Personal/Business switcher,
+# onboarding and every Personal or Business page is built, so a staff account can never
+# reach Personal Mode. The staff area re-reads the account from the database on every
+# run, so deactivation / a password reset take effect immediately, even in an open tab.
+if user.get("account_type") == "staff":
+    set_acting(user_id)      # from here on, every guarded service call is checked against THIS staff member
+    from _pages.staff_home import render_staff_area
+    render_staff_area(user_id, cookies)
+    st.stop()
 
 # ── Retention engine + sidebar data — ONE DB round-trip, cached per day ───────
 _today_str = datetime.now().date().isoformat()
@@ -320,6 +336,11 @@ with st.sidebar:
             _tm_on = False
         if _tm_on:
             business_pages.append("Treatment Management")
+
+        # Phase 5D Batch 5: Staff Management is the owner's own screen (staff never see this menu).
+        business_pages.append("Staff Management")
+        # Phase 5D Batch 6: the activity history is also the owner's alone.
+        business_pages.append("Activity History")
 
         # Same "Go to X" pattern already used for Personal Mode's nav_radio.
         _pending = st.session_state.pop("_pending_biz_nav", None)
@@ -488,6 +509,11 @@ if st.session_state.app_mode == "personal":
             st.divider()
 
 # ── Page routing ──────────────────────────────────────────────────────────────
+# Phase 5D Batch 5: a temporary password shown on Staff Management never outlives the visit.
+if not (st.session_state.app_mode == "business" and current_page == "Staff Management"):
+    for _k in ("_stf_secret", "_stf_confirm", "_stf_view"):
+        st.session_state.pop(_k, None)
+
 if st.session_state.app_mode == "business":
     if current_page == "Products / Inventory":
         from _pages.business_inventory import render_business_inventory
@@ -511,6 +537,12 @@ if st.session_state.app_mode == "business":
         # The page re-checks the setting itself (render_business_treatments).
         from _pages.business_treatments import render_business_treatments
         render_business_treatments(user_id)
+    elif current_page == "Staff Management":
+        from _pages.business_staff import render_business_staff
+        render_business_staff(user_id)
+    elif current_page == "Activity History":
+        from _pages.business_activity import render_business_activity
+        render_business_activity(user_id)
     else:
         from _pages.business_home import render_business_home
         render_business_home(user_id)

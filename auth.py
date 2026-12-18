@@ -176,13 +176,23 @@ def login_user(username, password):
         st.error("Too many login attempts. Please wait 15 minutes before trying again.")
         return None
     with get_db() as (conn, cursor):
-        cursor.execute("SELECT id, password, role, email_verified FROM users WHERE username=%s", (username,))
+        cursor.execute("SELECT id, password, role, email_verified, account_type FROM users WHERE username=%s", (username,))
         user = cursor.fetchone()
     if user:
         if user["email_verified"] == 0:
             st.warning("Email not verified. Please verify before logging in.")
             return None
         if check_password(password, user["password"]):
+            # Phase 5D: a STAFF account may only log in while its membership is active.
+            # (Only reached after the password is correct, so this reveals nothing to a guesser.)
+            if user["account_type"] == "staff":
+                with get_db() as (conn, cursor):
+                    cursor.execute(
+                        "SELECT 1 FROM business_members WHERE user_id=%s AND status='active'", (user["id"],)
+                    )
+                    if cursor.fetchone() is None:
+                        st.warning("This staff account is not active. Please contact the business owner.")
+                        return None
             st.session_state.user_id   = user["id"]
             st.session_state.user_role = user["role"]
             return user["id"]
@@ -197,7 +207,8 @@ def request_password_reset(email):
         expires = datetime.now() + timedelta(minutes=CODE_EXPIRY_MINUTES)
         with get_db() as (conn, cursor):
             cursor.execute(
-                "UPDATE users SET verification_code=%s, verification_code_expires_at=%s WHERE email=%s",
+                "UPDATE users SET verification_code=%s, verification_code_expires_at=%s "
+                "WHERE email=%s AND account_type = 'user'",
                 (code, expires, email)
             )
             if cursor.rowcount == 0:
@@ -213,7 +224,7 @@ def reset_password(email, code, new_password):
         with get_db() as (conn, cursor):
             cursor.execute(
                 "SELECT id, verification_code_expires_at FROM users "
-                "WHERE email=%s AND verification_code=%s",
+                "WHERE email=%s AND verification_code=%s AND account_type = 'user'",
                 (email, code)
             )
             user = cursor.fetchone()
@@ -225,7 +236,7 @@ def reset_password(email, code, new_password):
             hashed_pw = hash_password(new_password)
             cursor.execute(
                 "UPDATE users SET password=%s, verification_code=NULL, "
-                "verification_code_expires_at=NULL WHERE email=%s",
+                "verification_code_expires_at=NULL WHERE email=%s AND account_type = 'user'",
                 (psycopg2.Binary(hashed_pw), email)
             )
         return True, "Password reset successful"
@@ -242,7 +253,8 @@ def request_password_reset_by_phone(phone):
         expires = datetime.now() + timedelta(minutes=CODE_EXPIRY_MINUTES)
         with get_db() as (conn, cursor):
             cursor.execute(
-                "UPDATE users SET verification_code=%s, verification_code_expires_at=%s WHERE phone_number=%s",
+                "UPDATE users SET verification_code=%s, verification_code_expires_at=%s "
+                "WHERE phone_number=%s AND account_type = 'user'",
                 (code, expires, normalized)
             )
             if cursor.rowcount == 0:
@@ -262,7 +274,7 @@ def reset_password_by_phone(phone, code, new_password):
         with get_db() as (conn, cursor):
             cursor.execute(
                 "SELECT id, verification_code_expires_at FROM users "
-                "WHERE phone_number=%s AND verification_code=%s",
+                "WHERE phone_number=%s AND verification_code=%s AND account_type = 'user'",
                 (normalized, code)
             )
             user = cursor.fetchone()
@@ -274,7 +286,7 @@ def reset_password_by_phone(phone, code, new_password):
             hashed_pw = hash_password(new_password)
             cursor.execute(
                 "UPDATE users SET password=%s, verification_code=NULL, "
-                "verification_code_expires_at=NULL WHERE phone_number=%s",
+                "verification_code_expires_at=NULL WHERE phone_number=%s AND account_type = 'user'",
                 (psycopg2.Binary(hashed_pw), normalized)
             )
         return True, "Password reset successful"
@@ -290,7 +302,8 @@ def resend_verification(email):
         expires = datetime.now() + timedelta(minutes=CODE_EXPIRY_MINUTES)
         with get_db() as (conn, cursor):
             cursor.execute(
-                "UPDATE users SET verification_code=%s, verification_code_expires_at=%s WHERE email=%s",
+                "UPDATE users SET verification_code=%s, verification_code_expires_at=%s "
+                "WHERE email=%s AND account_type = 'user'",
                 (code, expires, email)
             )
             if cursor.rowcount == 0:
@@ -305,7 +318,7 @@ def verify_email_code(email, code):
     with get_db() as (conn, cursor):
         cursor.execute(
             "SELECT id, verification_code_expires_at FROM users "
-            "WHERE email=%s AND verification_code=%s",
+            "WHERE email=%s AND verification_code=%s AND account_type = 'user'",
             (email, code)
         )
         user = cursor.fetchone()
@@ -380,6 +393,9 @@ def validate_session_token(token, cookies):
                 WHERE s.token = %s
                   AND u.email_verified = 1
                   AND s.created_at >= %s
+                  AND (u.account_type <> 'staff' OR EXISTS (
+                        SELECT 1 FROM business_members bm
+                        WHERE bm.user_id = u.id AND bm.status = 'active'))
             """, (hashed_tok, expiry_cutoff))
             row = cursor.fetchone()
             if row:

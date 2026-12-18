@@ -21,6 +21,7 @@
 from decimal import Decimal, InvalidOperation
 
 from db import get_db
+from guard import guarded
 from business import get_business
 from contacts import normalize_phone, PHONE_REQUIRED_MSG
 import costing
@@ -52,6 +53,7 @@ def _require_business(business_id, owner_user_id):
 
 # ── Products available to sell ──────────────────────────────────────────────
 
+@guarded("view_sales_totals")
 def get_today_sales_summary(business_id, owner_user_id):
     """Sales made today vs. payments actually received today — kept as two separate numbers on purpose. A payment received today might be against a sale made last week; a sale made today might still be sitting as outstanding credit. Conflating the two would misrepresent cash flow, which the project's own spec is explicit about avoiding."""
     _require_business(business_id, owner_user_id)
@@ -72,6 +74,7 @@ def get_today_sales_summary(business_id, owner_user_id):
         return cursor.fetchone()
 
 
+@guarded("record_sales", "view_inventory", any_of=True)
 def get_sale_products(business_id, owner_user_id):
     _require_business(business_id, owner_user_id)
     with get_db() as (conn, cursor):
@@ -125,6 +128,7 @@ def _get_or_create_customer_tx(cursor, business_id, name, phone, require_phone=F
     return cursor.fetchone()["id"]
 
 
+@guarded("add_customers")
 def get_or_create_customer(business_id, owner_user_id, name, phone, require_phone=False):
     """Exact-name match against existing customers for this business, to avoid duplicate rows for a repeat customer typed the same way. Not fuzzy matching — a proper customer picker is Phase 4C. Returns None for a blank name (walk-in customer, not tracked). Phase 5B-1 phone rules: * require_phone=True (used whenever money will be owed): the customer MUST end up with a valid phone number — either the one typed now, or one already on file. Blank/whitespace/invalid -> SaleError, and no customer row is created or changed. * require_phone=False (ordinary cash sale): a phone is optional, but if one is typed it must still be valid. * A phone typed for an existing customer who has none on file is saved onto that customer (previously it was silently dropped). Phase 5B-3: create_sale() can now do this inside the sale's own transaction (pass customer_name / customer_phone to it), so a sale that fails leaves no stray customer behind. This stand-alone form remains for treatments and older callers."""
     _require_business(business_id, owner_user_id)
@@ -134,6 +138,7 @@ def get_or_create_customer(business_id, owner_user_id, name, phone, require_phon
 
 # ── Sale creation ────────────────────────────────────────────────────────────
 
+@guarded("record_sales")
 def create_sale(business_id, owner_user_id, created_by_user_id, items, customer_id, amount_paid, payment_method, idempotency_key=None, customer_name=None, customer_phone=None):
     """ items: list of {"product_id": int, "quantity": <number-like>} Returns (sale_id, message). On failure, sale_id is None and message explains why — nothing is written to the database in that case. Phase 5B-3 * idempotency_key: a per-form submission reference. The same key sent again (double-click, rerun, retry after a timeout) returns the ORIGINAL sale (sale_id of the first attempt, message saying it was already recorded) and writes nothing. Checked first, inside the transaction and under an advisory lock, so even two simultaneous submissions can't both succeed. * Same product on several cart lines is handled correctly: quantities are totalled per product BEFORE the stock check (previously each line was checked against the full stock on its own, so two lines could together oversell and leave a wrong stock figure), and the stock movement chain is computed line by line. * Product rows are locked in product-id order, so two carts that contain the same products in different orders can't deadlock. * customer_name / customer_phone (optional, used when customer_id is None): the customer is found or created INSIDE this transaction. * Money typed by a person must have at most 2 decimals (never rounded). """
     _require_business(business_id, owner_user_id)
@@ -335,6 +340,7 @@ def create_sale(business_id, owner_user_id, created_by_user_id, items, customer_
 
 # ── Stock-sale profit reporting (Phase 5A-1) ────────────────────────────────
 
+@guarded("view_profit")
 def get_stock_sales_profit_summary(business_id, owner_user_id, start_date, end_date):
     """ Net revenue, COGS, and gross profit for completed stock sales whose sale.created_at falls within [start_date, end_date] (inclusive, business-local dates). Scoped at the sale_items line level, not the sales-row level, since COGS is a per-line figure (unit_cost × qty). Lines with unit_cost IS NULL are sale_items written before the Phase 5A-1 migration — they're excluded from the COGS sum (never treated as zero cost, which would overstate profit) and counted separately so the caller can show an honest "incomplete" caveat instead of a falsely precise number. """
     _require_business(business_id, owner_user_id)
